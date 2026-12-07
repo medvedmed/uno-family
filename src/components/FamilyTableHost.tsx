@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { ArrowLeft, Play, Users, Wifi, Copy, Check, Smartphone } from 'lucide-react';
+import { ArrowLeft, Play, Users, Wifi, Copy, Check, Smartphone, Camera } from 'lucide-react';
 import { applyAction, createGame, getPlayerView, getTableView } from '../engine/rules';
 import { DEFAULT_HOUSE_RULES, GameEvent, GameState, HouseRules } from '../engine/types';
 import { ClientToServerMessage, LobbyPlayer, ServerToClientMessage } from '../network/protocol';
@@ -8,6 +8,7 @@ import { LocalTransport, TransportStatus } from '../network/transport';
 import { createHostPeerOffer, HostPeerSession } from '../network/webrtc';
 import { soundFX } from '../utils/sound';
 import { HouseRulesForm } from './HouseRulesForm';
+import { QrScannerModal } from './QrScannerModal';
 import { TabletopView } from './TabletopView';
 
 interface FamilyTableHostProps {
@@ -59,6 +60,7 @@ export const FamilyTableHost: React.FC<FamilyTableHostProps> = ({
   const [pairingTab, setPairingTab] = useState<'lan' | 'p2p'>('p2p');
   const [pendingPeer, setPendingPeer] = useState<HostPeerSession | null>(null);
   const [answerInput, setAnswerInput] = useState('');
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [p2pStatus, setP2pStatus] = useState<string | null>(null);
   const peerSessionsRef = useRef<Map<string, HostPeerSession>>(new Map());
   const handleHostMsgRef = useRef<(msg: ServerToClientMessage, peerSession?: HostPeerSession) => void>(() => {});
@@ -505,30 +507,57 @@ export const FamilyTableHost: React.FC<FamilyTableHostProps> = ({
                       <span>{copied ? 'Copied Invite Code!' : 'Copy Invite Code for Phone'}</span>
                     </button>
 
-                    <div className="text-left space-y-1.5 pt-2 border-t border-current/10">
-                      <label className="block text-[11px] font-bold uppercase opacity-75">
-                        2. Paste Phone&apos;s Reply Code
-                      </label>
-                      <textarea
-                        rows={2}
-                        value={answerInput}
-                        onChange={(e) => setAnswerInput(e.target.value)}
-                        placeholder="Paste reply code from phone..."
-                        className={`w-full px-3 py-2 rounded-xl text-xs font-mono outline-none border ${
-                          isDark
-                            ? 'bg-slate-800 border-white/15'
-                            : 'bg-slate-50 border-slate-300'
-                        }`}
-                      />
+                    <div className="text-left space-y-2 pt-2 border-t border-current/10">
                       <button
                         type="button"
-                        disabled={!answerInput.trim()}
-                        onClick={handleAcceptP2PAnswer}
-                        className="w-full py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-slate-950 font-black text-xs cursor-pointer"
+                        onClick={() => setScannerOpen(true)}
+                        className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-sm shadow-lg cursor-pointer"
                       >
-                        Connect Phone
+                        <Camera className="w-4 h-4" />
+                        <span>2. Scan Phone&apos;s Reply QR</span>
                       </button>
+
+                      <details className="text-xs opacity-80">
+                        <summary className="cursor-pointer font-bold py-1">
+                          Or paste reply code manually
+                        </summary>
+                        <textarea
+                          rows={2}
+                          value={answerInput}
+                          onChange={(e) => setAnswerInput(e.target.value)}
+                          placeholder="Paste reply code from phone..."
+                          className={`w-full mt-1 px-3 py-2 rounded-xl text-xs font-mono outline-none border ${
+                            isDark
+                              ? 'bg-slate-800 border-white/15'
+                              : 'bg-slate-50 border-slate-300'
+                          }`}
+                        />
+                        <button
+                          type="button"
+                          disabled={!answerInput.trim()}
+                          onClick={handleAcceptP2PAnswer}
+                          className="w-full mt-1.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-white font-black text-xs cursor-pointer"
+                        >
+                          Connect Phone
+                        </button>
+                      </details>
                     </div>
+
+                    <QrScannerModal
+                      open={scannerOpen}
+                      title="Scan Phone's Reply QR"
+                      onClose={() => setScannerOpen(false)}
+                      onScan={async (code) => {
+                        setScannerOpen(false);
+                        if (!pendingPeer) return;
+                        try {
+                          await pendingPeer.acceptAnswer(code.trim());
+                          setP2pStatus('Connecting to phone...');
+                        } catch {
+                          setP2pStatus('Invalid reply QR. Try scanning again.');
+                        }
+                      }}
+                    />
                   </div>
                 )}
 

@@ -1,37 +1,101 @@
 import { ClientToServerMessage, ServerToClientMessage } from './protocol';
 
-interface SignalPayload {
+interface CompactSignal {
   t: 'o' | 'a';
-  s: string;
+  u: string; // ice-ufrag
+  p: string; // ice-pwd
+  f: string; // sha-256 fingerprint
+  c: string[]; // compact host candidates: "ip:port" or "host.local:port"
+}
+
+function extractCompact(desc: RTCSessionDescriptionInit): CompactSignal {
+  const lines = (desc.sdp ?? '').split(/\r?\n/);
+  let u = '';
+  let p = '';
+  let f = '';
+  const c: string[] = [];
+
+  for (const line of lines) {
+    if (line.startsWith('a=ice-ufrag:')) {
+      u = line.slice('a=ice-ufrag:'.length).trim();
+    } else if (line.startsWith('a=ice-pwd:')) {
+      p = line.slice('a=ice-pwd:'.length).trim();
+    } else if (line.startsWith('a=fingerprint:sha-256 ')) {
+      f = line.slice('a=fingerprint:sha-256 '.length).trim();
+    } else if (line.startsWith('a=candidate:') && line.includes(' typ host')) {
+      // Example: a=candidate:316838514 1 udp 2113939711 host.local 59132 typ host ...
+      const parts = line.slice('a=candidate:'.length).trim().split(/\s+/);
+      if (parts[2]?.toLowerCase() === 'udp' && parts[4] && parts[5]) {
+        const entry = `${parts[4]}:${parts[5]}`;
+        if (!c.includes(entry) && c.length < 2) {
+          c.push(entry);
+        }
+      }
+    }
+  }
+
+  return {
+    t: desc.type === 'offer' ? 'o' : 'a',
+    u,
+    p,
+    f,
+    c,
+  };
+}
+
+function rebuildSdp(sig: CompactSignal): RTCSessionDescriptionInit {
+  const setup = sig.t === 'o' ? 'actpass' : 'active';
+  const candidateLines = sig.c.map((entry, idx) => {
+    const [host, port] = entry.split(':');
+    const prio = 2113939711 - idx * 1000;
+    return `a=candidate:${1000 + idx} 1 udp ${prio} ${host} ${port} typ host generation 0`;
+  });
+
+  const sdp = [
+    'v=0',
+    'o=- 123456789 2 IN IP4 127.0.0.1',
+    's=-',
+    't=0 0',
+    'a=group:BUNDLE 0',
+    'a=msid-semantic: WMS',
+    'm=application 9 UDP/DTLS/SCTP webrtc-datachannel',
+    'c=IN IP4 0.0.0.0',
+    ...candidateLines,
+    `a=ice-ufrag:${sig.u}`,
+    `a=ice-pwd:${sig.p}`,
+    'a=ice-options:trickle',
+    `a=fingerprint:sha-256 ${sig.f}`,
+    `a=setup:${setup}`,
+    'a=mid:0',
+    'a=sctp-port:5000',
+    'a=max-message-size:262144',
+    '',
+  ].join('\r\n');
+
+  return {
+    type: sig.t === 'o' ? 'offer' : 'answer',
+    sdp,
+  };
 }
 
 export function encodeSignal(desc: RTCSessionDescriptionInit): string {
-  const payload: SignalPayload = {
-    t: desc.type === 'offer' ? 'o' : 'a',
-    s: desc.sdp ?? '',
-  };
-  const json = JSON.stringify(payload);
-  const bytes = new TextEncoder().encode(json);
-  let bin = '';
-  for (let i = 0; i < bytes.length; i++) {
-    bin += String.fromCharCode(bytes[i]);
-  }
-  return btoa(bin);
+  const compact = extractCompact(desc);
+  const json = JSON.stringify(compact);
+  return btoa(json);
 }
 
 export function decodeSignal(code: string): RTCSessionDescriptionInit {
-  const clean = code.trim().replace(/^.*[#?]p2p=/, '');
-  const bin = atob(clean);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) {
-    bytes[i] = bin.charCodeAt(i);
+  let raw = code.trim();
+  if (raw.includes('p2p=')) {
+    const match = raw.match(/p2p=([^&]+)/);
+    if (match) raw = decodeURIComponent(match[1]);
   }
-  const json = new TextDecoder().decode(bytes);
-  const parsed = JSON.parse(json) as SignalPayload;
-  return {
-    type: parsed.t === 'o' ? 'offer' : 'answer',
-    sdp: parsed.s,
-  };
+  const json = atob(raw);
+  const parsed = JSON.parse(json) as CompactSignal & { s?: string };
+  if (parsed.s) {
+    return { type: parsed.t === 'o' ? 'offer' : 'answer', sdp: parsed.s };
+  }
+  return rebuildSdp(parsed);
 }
 
 function waitForIceComplete(pc: RTCPeerConnection, timeoutMs = 1500): Promise<void> {

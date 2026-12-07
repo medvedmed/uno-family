@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { ArrowLeft, Wifi, Loader2, Copy, Check } from 'lucide-react';
+import { ArrowLeft, Wifi, Loader2, Copy, Check, Camera } from 'lucide-react';
 import { GameAction, HouseRules, PlayerView } from '../engine/types';
 import { LobbyPlayer } from '../network/protocol';
 import { LocalTransport, TransportStatus } from '../network/transport';
@@ -8,6 +8,7 @@ import { acceptHostPeerOffer, ClientPeerSession } from '../network/webrtc';
 import { AVATAR_OPTIONS } from '../storage/db';
 import { soundFX } from '../utils/sound';
 import { PhoneHandView } from './PhoneHandView';
+import { QrScannerModal } from './QrScannerModal';
 
 interface FamilyPhoneClientProps {
   initialRoomCode?: string;
@@ -45,6 +46,7 @@ export const FamilyPhoneClient: React.FC<FamilyPhoneClientProps> = ({
 
   // Serverless P2P state
   const [offerInput, setOfferInput] = useState(initialP2POffer);
+  const [scannerOpen, setScannerOpen] = useState(false);
   const [p2pSession, setP2pSession] = useState<ClientPeerSession | null>(null);
   const [p2pConnected, setP2pConnected] = useState(false);
   const [copiedAnswer, setCopiedAnswer] = useState(false);
@@ -105,12 +107,12 @@ export const FamilyPhoneClient: React.FC<FamilyPhoneClientProps> = ({
     };
   }, [p2pSession]);
 
-  const handleJoinP2P = async () => {
-    if (!offerInput.trim()) return;
+  const connectWithOffer = async (rawOffer: string) => {
+    if (!rawOffer.trim()) return;
     setErrorMsg(null);
     try {
       const session = await acceptHostPeerOffer(
-        offerInput.trim(),
+        rawOffer.trim(),
         (msg) => {
           if (msg.type === 'ERROR_MESSAGE') {
             soundFX.playError();
@@ -272,21 +274,32 @@ export const FamilyPhoneClient: React.FC<FamilyPhoneClientProps> = ({
             )}
 
             {joinMode === 'p2p' ? (
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider opacity-70 mb-1.5">
-                  iPad Invite Code
-                </label>
-                <textarea
-                  rows={3}
-                  value={offerInput}
-                  onChange={(e) => setOfferInput(e.target.value)}
-                  placeholder="Paste invite code from iPad..."
-                  className={`w-full px-3.5 py-2.5 rounded-2xl text-xs font-mono outline-none border ${
-                    isDark
-                      ? 'bg-slate-800 border-white/15 focus:border-emerald-400'
-                      : 'bg-slate-50 border-slate-300 focus:border-emerald-500'
-                  }`}
-                />
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setScannerOpen(true)}
+                  className="w-full flex items-center justify-center gap-2 py-3.5 px-4 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-white font-black text-sm shadow-lg cursor-pointer"
+                >
+                  <Camera className="w-4 h-4" />
+                  <span>Scan iPad&apos;s QR Code</span>
+                </button>
+
+                <details className="text-xs opacity-80">
+                  <summary className="cursor-pointer font-bold py-1">
+                    Or paste iPad invite code manually
+                  </summary>
+                  <textarea
+                    rows={2}
+                    value={offerInput}
+                    onChange={(e) => setOfferInput(e.target.value)}
+                    placeholder="Paste invite code from iPad..."
+                    className={`w-full mt-1 px-3 py-2 rounded-xl text-xs font-mono outline-none border ${
+                      isDark
+                        ? 'bg-slate-800 border-white/15 focus:border-emerald-400'
+                        : 'bg-slate-50 border-slate-300 focus:border-emerald-500'
+                    }`}
+                  />
+                </details>
               </div>
             ) : (
               <div>
@@ -355,10 +368,10 @@ export const FamilyPhoneClient: React.FC<FamilyPhoneClientProps> = ({
               <button
                 type="button"
                 disabled={!offerInput.trim()}
-                onClick={handleJoinP2P}
+                onClick={() => connectWithOffer(offerInput)}
                 className="w-full py-4 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 text-white font-black text-base shadow-lg disabled:opacity-40 cursor-pointer"
               >
-                Generate Reply Code
+                Generate Reply QR
               </button>
             ) : (
               <button
@@ -424,6 +437,17 @@ export const FamilyPhoneClient: React.FC<FamilyPhoneClientProps> = ({
           </div>
         )}
       </div>
+
+      <QrScannerModal
+        open={scannerOpen}
+        title="Scan iPad's QR Code"
+        onClose={() => setScannerOpen(false)}
+        onScan={(code) => {
+          setScannerOpen(false);
+          setOfferInput(code);
+          connectWithOffer(code);
+        }}
+      />
     </div>
   );
 };

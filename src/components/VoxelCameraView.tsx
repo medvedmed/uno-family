@@ -1,6 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { LogOut, Hammer, Pickaxe, Trash2, Compass, RotateCcw } from 'lucide-react';
+import {
+  LogOut,
+  Hammer,
+  Pickaxe,
+  Trash2,
+  Compass,
+  RotateCcw,
+  Undo2,
+  Sparkles,
+} from 'lucide-react';
 import { soundFX } from '../utils/sound';
 
 type BlockType = 'grass' | 'stone' | 'wood' | 'brick' | 'gold' | 'diamond' | 'glass' | 'glow';
@@ -39,18 +48,40 @@ function createPixelTexture(baseHex: string, accentHex: string): THREE.CanvasTex
   ctx.fillStyle = baseHex;
   ctx.fillRect(0, 0, 16, 16);
 
-  // Subtle Minecraft-style pixel noise & border
   ctx.fillStyle = accentHex;
-  for (let i = 0; i < 24; i++) {
+  for (let i = 0; i < 28; i++) {
     const px = Math.floor(Math.random() * 14) + 1;
     const py = Math.floor(Math.random() * 14) + 1;
     ctx.fillRect(px, py, 1, 1);
   }
-  ctx.globalAlpha = 0.35;
+  ctx.globalAlpha = 0.28;
   ctx.strokeStyle = '#000000';
   ctx.lineWidth = 1;
   ctx.strokeRect(0.5, 0.5, 15, 15);
 
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  return tex;
+}
+
+function createGrassSideTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 16;
+  canvas.height = 16;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#92400e';
+  ctx.fillRect(0, 0, 16, 16);
+  ctx.fillStyle = '#78350f';
+  for (let i = 0; i < 24; i++) {
+    ctx.fillRect(Math.floor(Math.random() * 16), 4 + Math.floor(Math.random() * 12), 1, 1);
+  }
+  ctx.fillStyle = '#4ade80';
+  ctx.fillRect(0, 0, 16, 4);
+  ctx.fillStyle = '#16a34a';
+  for (let x = 0; x < 16; x += 2) {
+    ctx.fillRect(x, 4, 1, Math.random() > 0.4 ? 2 : 1);
+  }
   const tex = new THREE.CanvasTexture(canvas);
   tex.magFilter = THREE.NearestFilter;
   tex.minFilter = THREE.NearestFilter;
@@ -76,14 +107,14 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
   toolModeRef.current = toolMode;
   motionEnabledRef.current = motionEnabled;
 
-  // Refs for imperative Three.js actions
   const placeActionRef = useRef<() => void>(() => {});
   const breakActionRef = useRef<() => void>(() => {});
+  const undoActionRef = useRef<() => void>(() => {});
+  const spawnHouseRef = useRef<() => void>(() => {});
   const clearActionRef = useRef<() => void>(() => {});
   const resetViewRef = useRef<() => void>(() => {});
 
   useEffect(() => {
-    // Check iOS DeviceOrientation permission requirement
     const DevOrient = window.DeviceOrientationEvent as unknown as {
       requestPermission?: () => Promise<'granted' | 'denied'>;
     };
@@ -93,7 +124,6 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
       setMotionEnabled(true);
     }
 
-    // Start rear camera
     let stream: MediaStream | null = null;
     navigator.mediaDevices
       ?.getUserMedia({
@@ -134,30 +164,44 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     container.appendChild(renderer.domElement);
 
-    // Lighting
-    const ambient = new THREE.AmbientLight(0xffffff, 0.85);
+    const ambient = new THREE.AmbientLight(0xffffff, 0.88);
     scene.add(ambient);
-    const dirLight = new THREE.DirectionalLight(0xffffff, 0.75);
-    dirLight.position.set(4, 10, 6);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 0.78);
+    dirLight.position.set(5, 12, 7);
     scene.add(dirLight);
 
-    // Materials cache
-    const materials: Record<BlockType, THREE.MeshLambertMaterial> = {} as Record<
-      BlockType,
-      THREE.MeshLambertMaterial
-    >;
-    for (const b of BLOCK_PALETTE) {
-      const tex = createPixelTexture(b.color, b.accent);
-      materials[b.id] = new THREE.MeshLambertMaterial({
-        map: tex,
-        transparent: Boolean(b.transparent),
-        opacity: b.transparent ? 0.65 : 1,
-      });
-    }
+    // Build materials (Grass has multi-face top/side/bottom!)
+    const grassTop = new THREE.MeshLambertMaterial({
+      map: createPixelTexture('#4ade80', '#16a34a'),
+    });
+    const grassSide = new THREE.MeshLambertMaterial({
+      map: createGrassSideTexture(),
+    });
+    const grassBottom = new THREE.MeshLambertMaterial({
+      map: createPixelTexture('#92400e', '#78350f'),
+    });
+
+    const materials: Record<BlockType, THREE.Material | THREE.Material[]> = {
+      grass: [grassSide, grassSide, grassTop, grassBottom, grassSide, grassSide],
+      stone: new THREE.MeshLambertMaterial({ map: createPixelTexture('#94a3b8', '#475569') }),
+      wood: new THREE.MeshLambertMaterial({ map: createPixelTexture('#d97706', '#78350f') }),
+      brick: new THREE.MeshLambertMaterial({ map: createPixelTexture('#ef4444', '#991b1b') }),
+      gold: new THREE.MeshLambertMaterial({ map: createPixelTexture('#facc15', '#ca8a04') }),
+      diamond: new THREE.MeshLambertMaterial({ map: createPixelTexture('#22d3ee', '#0891b2') }),
+      glass: new THREE.MeshLambertMaterial({
+        map: createPixelTexture('#bae6fd', '#38bdf8'),
+        transparent: true,
+        opacity: 0.62,
+      }),
+      glow: new THREE.MeshLambertMaterial({
+        map: createPixelTexture('#fde047', '#f97316'),
+        emissive: new THREE.Color('#f59e0b'),
+        emissiveIntensity: 0.35,
+      }),
+    };
 
     const boxGeo = new THREE.BoxGeometry(1, 1, 1);
 
-    // Invisible ground plane at y = -2 so you can build in front of you immediately
     const groundPlane = new THREE.Mesh(
       new THREE.PlaneGeometry(80, 80),
       new THREE.MeshBasicMaterial({ visible: false })
@@ -166,27 +210,26 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
     groundPlane.position.y = -2;
     scene.add(groundPlane);
 
-    // Subtle ground grid ring so player knows where floor level is
     const gridHelper = new THREE.GridHelper(24, 24, 0xfbbf24, 0xffffff);
     gridHelper.position.y = -2;
     (gridHelper.material as THREE.Material).transparent = true;
-    (gridHelper.material as THREE.Material).opacity = 0.22;
+    (gridHelper.material as THREE.Material).opacity = 0.2;
     scene.add(gridHelper);
 
-    // Ghost wireframe preview
     const ghostMesh = new THREE.Mesh(
       boxGeo,
       new THREE.MeshBasicMaterial({
         color: 0xfef08a,
         wireframe: true,
         transparent: true,
-        opacity: 0.7,
+        opacity: 0.75,
       })
     );
     scene.add(ghostMesh);
 
     const blockMeshes = new Map<string, THREE.Mesh>();
     const savedBlocks = new Map<string, SavedBlock>();
+    const undoStack: string[] = [];
 
     const keyOf = (x: number, y: number, z: number) => `${x},${y},${z}`;
 
@@ -197,12 +240,12 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
           JSON.stringify(Array.from(savedBlocks.values()))
         );
       } catch {
-        // ignore storage quota
+        // ignore
       }
       setBlockCount(savedBlocks.size);
     };
 
-    const addBlockMesh = (b: SavedBlock) => {
+    const addBlockMesh = (b: SavedBlock, recordUndo = false) => {
       const k = keyOf(b.x, b.y, b.z);
       if (blockMeshes.has(k)) return;
       const mesh = new THREE.Mesh(boxGeo, materials[b.type] || materials.grass);
@@ -211,28 +254,25 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
       scene.add(mesh);
       blockMeshes.set(k, mesh);
       savedBlocks.set(k, b);
+      if (recordUndo) undoStack.push(k);
     };
 
-    // Load saved world or place a small welcome starter block in front
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
-        const list = JSON.parse(raw) as SavedBlock[];
-        list.forEach(addBlockMesh);
+        (JSON.parse(raw) as SavedBlock[]).forEach((b) => addBlockMesh(b, false));
       } else {
-        addBlockMesh({ x: 0, y: -1.5, z: -4, type: 'grass' });
+        addBlockMesh({ x: 0, y: -1.5, z: -4, type: 'grass' }, false);
       }
     } catch {
-      addBlockMesh({ x: 0, y: -1.5, z: -4, type: 'grass' });
+      addBlockMesh({ x: 0, y: -1.5, z: -4, type: 'grass' }, false);
     }
     setBlockCount(savedBlocks.size);
 
-    // Raycaster from center crosshair
     const raycaster = new THREE.Raycaster();
-    const centerNDC = new THREE.Vector2(0, 0);
 
-    const getTarget = () => {
-      raycaster.setFromCamera(centerNDC, camera);
+    const getTargetAtNDC = (ndc: THREE.Vector2) => {
+      raycaster.setFromCamera(ndc, camera);
       const targets: THREE.Object3D[] = [
         ...Array.from(blockMeshes.values()),
         groundPlane,
@@ -244,41 +284,54 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
       return hit;
     };
 
-    placeActionRef.current = () => {
-      const hit = getTarget();
+    const placeAtNDC = (ndc: THREE.Vector2) => {
+      const hit = getTargetAtNDC(ndc);
       if (!hit || !hit.face) {
-        // Place 4 units ahead in camera direction if aiming at sky
         const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
         const pos = dir.multiplyScalar(4);
-        const bx = Math.round(pos.x);
-        const by = Math.round(pos.y * 2) / 2;
-        const bz = Math.round(pos.z);
-        addBlockMesh({ x: bx, y: by, z: bz, type: selectedTypeRef.current });
+        addBlockMesh(
+          {
+            x: Math.round(pos.x),
+            y: Math.round(pos.y * 2) / 2,
+            z: Math.round(pos.z),
+            type: selectedTypeRef.current,
+          },
+          true
+        );
         persistWorld();
         soundFX.playCard();
         return;
       }
 
       if (hit.object === groundPlane) {
-        const bx = Math.round(hit.point.x);
-        const bz = Math.round(hit.point.z);
-        addBlockMesh({ x: bx, y: -1.5, z: bz, type: selectedTypeRef.current });
+        addBlockMesh(
+          {
+            x: Math.round(hit.point.x),
+            y: -1.5,
+            z: Math.round(hit.point.z),
+            type: selectedTypeRef.current,
+          },
+          true
+        );
       } else {
         const normal = hit.face.normal.clone();
         const base = hit.object.position.clone().add(normal);
-        addBlockMesh({
-          x: Math.round(base.x),
-          y: Math.round(base.y * 2) / 2,
-          z: Math.round(base.z),
-          type: selectedTypeRef.current,
-        });
+        addBlockMesh(
+          {
+            x: Math.round(base.x),
+            y: Math.round(base.y * 2) / 2,
+            z: Math.round(base.z),
+            type: selectedTypeRef.current,
+          },
+          true
+        );
       }
       persistWorld();
       soundFX.playCard();
     };
 
-    breakActionRef.current = () => {
-      const hit = getTarget();
+    const breakAtNDC = (ndc: THREE.Vector2) => {
+      const hit = getTargetAtNDC(ndc);
       if (!hit || hit.object === groundPlane) return;
       const k = hit.object.userData.blockKey as string;
       const mesh = blockMeshes.get(k);
@@ -291,15 +344,50 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
       }
     };
 
+    const centerNDC = new THREE.Vector2(0, 0);
+    placeActionRef.current = () => placeAtNDC(centerNDC);
+    breakActionRef.current = () => breakAtNDC(centerNDC);
+
+    undoActionRef.current = () => {
+      const lastKey = undoStack.pop();
+      if (!lastKey) return;
+      const mesh = blockMeshes.get(lastKey);
+      if (mesh) {
+        scene.remove(mesh);
+        blockMeshes.delete(lastKey);
+        savedBlocks.delete(lastKey);
+        persistWorld();
+        soundFX.playTap();
+      }
+    };
+
+    spawnHouseRef.current = () => {
+      // Build a cute 3x3 Minecraft cabin right in front of the player
+      const baseZ = -5;
+      for (let x = -1; x <= 1; x++) {
+        for (let z = baseZ - 1; z <= baseZ + 1; z++) {
+          addBlockMesh({ x, y: -1.5, z, type: 'stone' }, true);
+          if (x === -1 || x === 1 || z === baseZ - 1 || (z === baseZ + 1 && x !== 0)) {
+            addBlockMesh({ x, y: -0.5, z, type: 'wood' }, true);
+            addBlockMesh({ x, y: 0.5, z, type: x === 0 ? 'glass' : 'wood' }, true);
+          }
+          addBlockMesh({ x, y: 1.5, z, type: 'brick' }, true);
+        }
+      }
+      addBlockMesh({ x: 0, y: 2.5, z: baseZ, type: 'glow' }, true);
+      persistWorld();
+      soundFX.playUno();
+    };
+
     clearActionRef.current = () => {
       blockMeshes.forEach((m) => scene.remove(m));
       blockMeshes.clear();
       savedBlocks.clear();
+      undoStack.length = 0;
       persistWorld();
       soundFX.playTap();
     };
 
-    // Orientation & Touch-Drag Look
     let yaw = 0;
     let pitch = 0;
     let baseAlpha: number | null = null;
@@ -336,29 +424,45 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
 
     window.addEventListener('deviceorientation', onDeviceOrientation);
 
-    // Touch-drag fallback
     let dragging = false;
+    let movedDistance = 0;
     let lastX = 0;
     let lastY = 0;
     const dom = renderer.domElement;
 
     const onPointerDown = (e: PointerEvent) => {
       dragging = true;
+      movedDistance = 0;
       lastX = e.clientX;
       lastY = e.clientY;
     };
     const onPointerMove = (e: PointerEvent) => {
-      if (!dragging || motionEnabledRef.current) return;
+      if (!dragging) return;
       const dx = e.clientX - lastX;
       const dy = e.clientY - lastY;
+      movedDistance += Math.abs(dx) + Math.abs(dy);
       lastX = e.clientX;
       lastY = e.clientY;
+      if (motionEnabledRef.current) return;
       yaw += dx * 0.005;
       pitch = Math.max(-1.2, Math.min(1.2, pitch + dy * 0.005));
       euler.set(pitch, yaw, 0, 'YXZ');
       camera.quaternion.setFromEuler(euler);
     };
-    const onPointerUp = () => {
+    const onPointerUp = (e: PointerEvent) => {
+      if (dragging && movedDistance < 10) {
+        // Direct tap on screen places or breaks block right under finger!
+        const rect = dom.getBoundingClientRect();
+        const ndc = new THREE.Vector2(
+          ((e.clientX - rect.left) / rect.width) * 2 - 1,
+          -((e.clientY - rect.top) / rect.height) * 2 + 1
+        );
+        if (toolModeRef.current === 'break') {
+          breakAtNDC(ndc);
+        } else {
+          placeAtNDC(ndc);
+        }
+      }
       dragging = false;
     };
 
@@ -377,7 +481,7 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
     let rafId = 0;
     const animate = () => {
       rafId = requestAnimationFrame(animate);
-      const hit = getTarget();
+      const hit = getTargetAtNDC(centerNDC);
       if (hit && hit.face) {
         ghostMesh.visible = true;
         if (toolModeRef.current === 'break' && hit.object !== groundPlane) {
@@ -445,7 +549,6 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
         cameraActive ? 'bg-black' : 'bg-gradient-to-b from-sky-400 via-sky-200 to-emerald-700'
       }`}
     >
-      {/* Live Camera Feed */}
       <video
         ref={videoRef}
         autoPlay
@@ -454,10 +557,9 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
         className="absolute inset-0 w-full h-full object-cover"
       />
 
-      {/* Transparent 3D Three.js World Canvas */}
       <div ref={mountRef} className="absolute inset-0 w-full h-full z-10" />
 
-      {/* Center Minecraft Crosshair */}
+      {/* Center Crosshair */}
       <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
         <div className="relative w-7 h-7 flex items-center justify-center">
           <span className="w-5 h-0.5 bg-white/90 shadow rounded-full" />
@@ -496,6 +598,22 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
         <div className="flex items-center gap-1.5">
           <button
             type="button"
+            onClick={() => spawnHouseRef.current()}
+            title="Build Mini Cabin"
+            className="btn-3d p-2 rounded-full bg-amber-400/90 text-slate-950 border border-white/20 cursor-pointer"
+          >
+            <Sparkles className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => undoActionRef.current()}
+            title="Undo"
+            className="btn-3d p-2 rounded-full bg-black/55 backdrop-blur-md text-white border border-white/15 cursor-pointer"
+          >
+            <Undo2 className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
             onClick={() => resetViewRef.current()}
             title="Recenter View"
             className="btn-3d p-2 rounded-full bg-black/55 backdrop-blur-md text-white border border-white/15 cursor-pointer"
@@ -506,17 +624,16 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
             type="button"
             onClick={() => clearActionRef.current()}
             title="Clear World"
-            className="btn-3d p-2 rounded-full bg-rose-600/80 backdrop-blur-md text-white border border-white/15 cursor-pointer"
+            className="btn-3d p-2 rounded-full bg-rose-600/85 backdrop-blur-md text-white border border-white/15 cursor-pointer"
           >
             <Trash2 className="w-4 h-4" />
           </button>
         </div>
       </header>
 
-      {/* Bottom Controls + Block Hotbar */}
+      {/* Bottom Controls + Hotbar */}
       <footer className="absolute bottom-0 inset-x-0 z-30 px-3 pb-4 pt-6 bg-gradient-to-t from-black/80 via-black/45 to-transparent">
         <div className="max-w-lg mx-auto space-y-2.5">
-          {/* Action Buttons: Place / Break */}
           <div className="flex items-center justify-center gap-3">
             <button
               type="button"
@@ -551,7 +668,6 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
             </button>
           </div>
 
-          {/* Minecraft-Style Block Hotbar */}
           <div className="flex items-center justify-center gap-1.5 overflow-x-auto py-1">
             {BLOCK_PALETTE.map((b) => {
               const active = selectedType === b.id;

@@ -2,17 +2,29 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import {
   LogOut,
-  Hammer,
-  Pickaxe,
+  Undo2,
+  Redo2,
   Trash2,
+  Grid3X3,
   Compass,
   RotateCcw,
-  Undo2,
   Sparkles,
+  Pickaxe,
+  Hammer,
+  Anchor,
+  X,
 } from 'lucide-react';
 import { soundFX } from '../utils/sound';
 
-type BlockType = 'grass' | 'stone' | 'wood' | 'brick' | 'gold' | 'diamond' | 'glass' | 'glow';
+type BlockType =
+  | 'grass'
+  | 'stone'
+  | 'wood'
+  | 'brick'
+  | 'gold'
+  | 'diamond'
+  | 'glass'
+  | 'glow';
 
 interface SavedBlock {
   x: number;
@@ -21,24 +33,41 @@ interface SavedBlock {
   type: BlockType;
 }
 
+interface HistoryEntry {
+  kind: 'add' | 'remove';
+  block: SavedBlock;
+}
+
 const BLOCK_PALETTE: {
   id: BlockType;
   label: string;
-  color: string;
+  top: string;
+  left: string;
+  right: string;
   accent: string;
   transparent?: boolean;
 }[] = [
-  { id: 'grass', label: 'Grass', color: '#4ade80', accent: '#15803d' },
-  { id: 'stone', label: 'Stone', color: '#94a3b8', accent: '#475569' },
-  { id: 'wood', label: 'Wood', color: '#d97706', accent: '#78350f' },
-  { id: 'brick', label: 'Brick', color: '#ef4444', accent: '#991b1b' },
-  { id: 'gold', label: 'Gold', color: '#facc15', accent: '#ca8a04' },
-  { id: 'diamond', label: 'Diamond', color: '#22d3ee', accent: '#0891b2' },
-  { id: 'glass', label: 'Glass', color: '#bae6fd', accent: '#38bdf8', transparent: true },
-  { id: 'glow', label: 'Glow', color: '#fde047', accent: '#f97316' },
+  { id: 'grass', label: 'Grass', top: '#4ade80', left: '#92400e', right: '#78350f', accent: '#16a34a' },
+  { id: 'stone', label: 'Stone', top: '#cbd5e1', left: '#94a3b8', right: '#64748b', accent: '#475569' },
+  { id: 'wood', label: 'Oak', top: '#f59e0b', left: '#d97706', right: '#92400e', accent: '#78350f' },
+  { id: 'brick', label: 'Brick', top: '#f87171', left: '#ef4444', right: '#b91c1c', accent: '#7f1d1d' },
+  { id: 'gold', label: 'Gold', top: '#fef08a', left: '#facc15', right: '#ca8a04', accent: '#a16207' },
+  { id: 'diamond', label: 'Diamond', top: '#67e8f9', left: '#22d3ee', right: '#0891b2', accent: '#155e75' },
+  { id: 'glass', label: 'Glass', top: '#e0f2fe', left: '#bae6fd', right: '#7dd3fc', accent: '#38bdf8', transparent: true },
+  { id: 'glow', label: 'Glow', top: '#fef9c3', left: '#fde047', right: '#f59e0b', accent: '#ea580c' },
 ];
 
 const STORAGE_KEY = 'craft_ar_world_v1';
+
+function haptic(ms = 12) {
+  if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+    try {
+      navigator.vibrate(ms);
+    } catch {
+      // ignore
+    }
+  }
+}
 
 function createPixelTexture(baseHex: string, accentHex: string): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
@@ -50,11 +79,14 @@ function createPixelTexture(baseHex: string, accentHex: string): THREE.CanvasTex
 
   ctx.fillStyle = accentHex;
   for (let i = 0; i < 28; i++) {
-    const px = Math.floor(Math.random() * 14) + 1;
-    const py = Math.floor(Math.random() * 14) + 1;
-    ctx.fillRect(px, py, 1, 1);
+    ctx.fillRect(
+      Math.floor(Math.random() * 14) + 1,
+      Math.floor(Math.random() * 14) + 1,
+      1,
+      1
+    );
   }
-  ctx.globalAlpha = 0.28;
+  ctx.globalAlpha = 0.22;
   ctx.strokeStyle = '#000000';
   ctx.lineWidth = 1;
   ctx.strokeRect(0.5, 0.5, 15, 15);
@@ -88,6 +120,20 @@ function createGrassSideTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+/** Crisp 3D isometric preview cube for the visionOS material dock */
+const MiniVoxelPreview: React.FC<{
+  top: string;
+  left: string;
+  right: string;
+  transparent?: boolean;
+}> = ({ top, left, right, transparent }) => (
+  <svg viewBox="0 0 36 36" className={`w-8 h-8 drop-shadow-md ${transparent ? 'opacity-80' : ''}`}>
+    <polygon points="18,3 32,10 18,17 4,10" fill={top} stroke="rgba(0,0,0,0.22)" strokeWidth="0.8" />
+    <polygon points="4,10 18,17 18,33 4,26" fill={left} stroke="rgba(0,0,0,0.22)" strokeWidth="0.8" />
+    <polygon points="32,10 18,17 18,33 32,26" fill={right} stroke="rgba(0,0,0,0.22)" strokeWidth="0.8" />
+  </svg>
+);
+
 export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const mountRef = useRef<HTMLDivElement | null>(null);
@@ -95,9 +141,13 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
   const [selectedType, setSelectedType] = useState<BlockType>('grass');
   const [toolMode, setToolMode] = useState<'build' | 'break'>('build');
   const [blockCount, setBlockCount] = useState(0);
+  const [canUndo, setCanUndo] = useState(false);
+  const [canRedo, setCanRedo] = useState(false);
+  const [inventoryOpen, setInventoryOpen] = useState(false);
   const [cameraActive, setCameraActive] = useState(true);
   const [motionEnabled, setMotionEnabled] = useState(false);
   const [needsMotionPermission, setNeedsMotionPermission] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
 
   const selectedTypeRef = useRef<BlockType>(selectedType);
   const toolModeRef = useRef<'build' | 'break'>(toolMode);
@@ -107,12 +157,17 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
   toolModeRef.current = toolMode;
   motionEnabledRef.current = motionEnabled;
 
-  const placeActionRef = useRef<() => void>(() => {});
-  const breakActionRef = useRef<() => void>(() => {});
   const undoActionRef = useRef<() => void>(() => {});
-  const spawnHouseRef = useRef<() => void>(() => {});
+  const redoActionRef = useRef<() => void>(() => {});
   const clearActionRef = useRef<() => void>(() => {});
+  const spawnHouseRef = useRef<() => void>(() => {});
+  const anchorHereRef = useRef<() => void>(() => {});
   const resetViewRef = useRef<() => void>(() => {});
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => setToast((curr) => (curr === msg ? null : curr)), 1800);
+  };
 
   useEffect(() => {
     const DevOrient = window.DeviceOrientationEvent as unknown as {
@@ -152,7 +207,7 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(
-      68,
+      66,
       container.clientWidth / container.clientHeight,
       0.1,
       100
@@ -162,76 +217,140 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
     const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true });
     renderer.setSize(container.clientWidth, container.clientHeight);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.appendChild(renderer.domElement);
 
-    const ambient = new THREE.AmbientLight(0xffffff, 0.88);
-    scene.add(ambient);
-    const dirLight = new THREE.DirectionalLight(0xffffff, 0.78);
-    dirLight.position.set(5, 12, 7);
-    scene.add(dirLight);
+    // Spatial Anchor Group (supports pinch-to-scale & two-finger rotation!)
+    const worldGroup = new THREE.Group();
+    scene.add(worldGroup);
 
-    // Build materials (Grass has multi-face top/side/bottom!)
-    const grassTop = new THREE.MeshLambertMaterial({
+    // Studio AR Lighting + Soft Shadows
+    const hemiLight = new THREE.HemisphereLight(0xffffff, 0x334155, 0.95);
+    scene.add(hemiLight);
+
+    const sunLight = new THREE.DirectionalLight(0xfffbeb, 1.05);
+    sunLight.position.set(6, 14, 8);
+    sunLight.castShadow = true;
+    sunLight.shadow.mapSize.width = 1024;
+    sunLight.shadow.mapSize.height = 1024;
+    sunLight.shadow.camera.near = 1;
+    sunLight.shadow.camera.far = 40;
+    const d = 12;
+    sunLight.shadow.camera.left = -d;
+    sunLight.shadow.camera.right = d;
+    sunLight.shadow.camera.top = d;
+    sunLight.shadow.camera.bottom = -d;
+    scene.add(sunLight);
+
+    // Materials
+    const grassTop = new THREE.MeshStandardMaterial({
       map: createPixelTexture('#4ade80', '#16a34a'),
+      roughness: 0.85,
     });
-    const grassSide = new THREE.MeshLambertMaterial({
+    const grassSide = new THREE.MeshStandardMaterial({
       map: createGrassSideTexture(),
+      roughness: 0.85,
     });
-    const grassBottom = new THREE.MeshLambertMaterial({
+    const grassBottom = new THREE.MeshStandardMaterial({
       map: createPixelTexture('#92400e', '#78350f'),
+      roughness: 0.9,
     });
 
     const materials: Record<BlockType, THREE.Material | THREE.Material[]> = {
       grass: [grassSide, grassSide, grassTop, grassBottom, grassSide, grassSide],
-      stone: new THREE.MeshLambertMaterial({ map: createPixelTexture('#94a3b8', '#475569') }),
-      wood: new THREE.MeshLambertMaterial({ map: createPixelTexture('#d97706', '#78350f') }),
-      brick: new THREE.MeshLambertMaterial({ map: createPixelTexture('#ef4444', '#991b1b') }),
-      gold: new THREE.MeshLambertMaterial({ map: createPixelTexture('#facc15', '#ca8a04') }),
-      diamond: new THREE.MeshLambertMaterial({ map: createPixelTexture('#22d3ee', '#0891b2') }),
-      glass: new THREE.MeshLambertMaterial({
+      stone: new THREE.MeshStandardMaterial({
+        map: createPixelTexture('#cbd5e1', '#64748b'),
+        roughness: 0.85,
+      }),
+      wood: new THREE.MeshStandardMaterial({
+        map: createPixelTexture('#d97706', '#78350f'),
+        roughness: 0.78,
+      }),
+      brick: new THREE.MeshStandardMaterial({
+        map: createPixelTexture('#ef4444', '#7f1d1d'),
+        roughness: 0.82,
+      }),
+      gold: new THREE.MeshStandardMaterial({
+        map: createPixelTexture('#facc15', '#a16207'),
+        roughness: 0.35,
+        metalness: 0.4,
+      }),
+      diamond: new THREE.MeshStandardMaterial({
+        map: createPixelTexture('#22d3ee', '#155e75'),
+        roughness: 0.25,
+        metalness: 0.3,
+      }),
+      glass: new THREE.MeshStandardMaterial({
         map: createPixelTexture('#bae6fd', '#38bdf8'),
         transparent: true,
-        opacity: 0.62,
+        opacity: 0.58,
+        roughness: 0.1,
       }),
-      glow: new THREE.MeshLambertMaterial({
-        map: createPixelTexture('#fde047', '#f97316'),
+      glow: new THREE.MeshStandardMaterial({
+        map: createPixelTexture('#fde047', '#ea580c'),
         emissive: new THREE.Color('#f59e0b'),
-        emissiveIntensity: 0.35,
+        emissiveIntensity: 0.45,
       }),
     };
 
     const boxGeo = new THREE.BoxGeometry(1, 1, 1);
 
+    // Transparent shadow-catching physical surface plane
     const groundPlane = new THREE.Mesh(
       new THREE.PlaneGeometry(80, 80),
-      new THREE.MeshBasicMaterial({ visible: false })
+      new THREE.ShadowMaterial({ opacity: 0.32 })
     );
     groundPlane.rotation.x = -Math.PI / 2;
     groundPlane.position.y = -2;
-    scene.add(groundPlane);
+    groundPlane.receiveShadow = true;
+    worldGroup.add(groundPlane);
 
-    const gridHelper = new THREE.GridHelper(24, 24, 0xfbbf24, 0xffffff);
-    gridHelper.position.y = -2;
-    (gridHelper.material as THREE.Material).transparent = true;
-    (gridHelper.material as THREE.Material).opacity = 0.2;
-    scene.add(gridHelper);
+    // Subtle spatial surface reticle ring
+    const surfaceRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.38, 0.46, 32),
+      new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.55,
+        side: THREE.DoubleSide,
+      })
+    );
+    surfaceRing.rotation.x = -Math.PI / 2;
+    surfaceRing.position.set(0, -1.99, -4);
+    worldGroup.add(surfaceRing);
 
+    // Ghost placement preview
     const ghostMesh = new THREE.Mesh(
       boxGeo,
       new THREE.MeshBasicMaterial({
-        color: 0xfef08a,
-        wireframe: true,
+        color: 0xffffff,
         transparent: true,
-        opacity: 0.75,
+        opacity: 0.28,
+        depthWrite: false,
       })
     );
-    scene.add(ghostMesh);
+    const ghostWire = new THREE.LineSegments(
+      new THREE.EdgesGeometry(boxGeo),
+      new THREE.LineBasicMaterial({ color: 0xfef08a, transparent: true, opacity: 0.85 })
+    );
+    ghostMesh.add(ghostWire);
+    worldGroup.add(ghostMesh);
 
     const blockMeshes = new Map<string, THREE.Mesh>();
     const savedBlocks = new Map<string, SavedBlock>();
-    const undoStack: string[] = [];
+    const animatingIn = new Set<THREE.Mesh>();
+    const animatingOut = new Set<THREE.Mesh>();
+    const undoStack: HistoryEntry[] = [];
+    const redoStack: HistoryEntry[] = [];
 
     const keyOf = (x: number, y: number, z: number) => `${x},${y},${z}`;
+
+    const syncCounts = () => {
+      setBlockCount(savedBlocks.size);
+      setCanUndo(undoStack.length > 0);
+      setCanRedo(redoStack.length > 0);
+    };
 
     const persistWorld = () => {
       try {
@@ -242,32 +361,57 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
       } catch {
         // ignore
       }
-      setBlockCount(savedBlocks.size);
+      syncCounts();
     };
 
-    const addBlockMesh = (b: SavedBlock, recordUndo = false) => {
+    const addBlockMesh = (b: SavedBlock, animate = true, recordHistory = false) => {
       const k = keyOf(b.x, b.y, b.z);
-      if (blockMeshes.has(k)) return;
+      if (blockMeshes.has(k)) return false;
       const mesh = new THREE.Mesh(boxGeo, materials[b.type] || materials.grass);
       mesh.position.set(b.x, b.y, b.z);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
       mesh.userData = { blockKey: k, coords: b };
-      scene.add(mesh);
+      if (animate) {
+        mesh.scale.set(0.15, 0.15, 0.15);
+        animatingIn.add(mesh);
+      }
+      worldGroup.add(mesh);
       blockMeshes.set(k, mesh);
       savedBlocks.set(k, b);
-      if (recordUndo) undoStack.push(k);
+      if (recordHistory) {
+        undoStack.push({ kind: 'add', block: b });
+        redoStack.length = 0;
+      }
+      return true;
+    };
+
+    const removeBlockByKey = (k: string, recordHistory = false) => {
+      const mesh = blockMeshes.get(k);
+      const data = savedBlocks.get(k);
+      if (!mesh || !data) return false;
+      blockMeshes.delete(k);
+      savedBlocks.delete(k);
+      animatingIn.delete(mesh);
+      animatingOut.add(mesh);
+      if (recordHistory) {
+        undoStack.push({ kind: 'remove', block: data });
+        redoStack.length = 0;
+      }
+      return true;
     };
 
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
-        (JSON.parse(raw) as SavedBlock[]).forEach((b) => addBlockMesh(b, false));
+        (JSON.parse(raw) as SavedBlock[]).forEach((b) => addBlockMesh(b, false, false));
       } else {
-        addBlockMesh({ x: 0, y: -1.5, z: -4, type: 'grass' }, false);
+        addBlockMesh({ x: 0, y: -1.5, z: -4, type: 'grass' }, false, false);
       }
     } catch {
-      addBlockMesh({ x: 0, y: -1.5, z: -4, type: 'grass' }, false);
+      addBlockMesh({ x: 0, y: -1.5, z: -4, type: 'grass' }, false, false);
     }
-    setBlockCount(savedBlocks.size);
+    syncCounts();
 
     const raycaster = new THREE.Raycaster();
 
@@ -280,114 +424,148 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
       const hits = raycaster.intersectObjects(targets, false);
       if (hits.length === 0) return null;
       const hit = hits[0];
-      if (hit.distance > 25) return null;
+      if (hit.distance > 28) return null;
       return hit;
     };
 
     const placeAtNDC = (ndc: THREE.Vector2) => {
       const hit = getTargetAtNDC(ndc);
-      if (!hit || !hit.face) {
-        const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
-        const pos = dir.multiplyScalar(4);
-        addBlockMesh(
+      if (!hit || !hit.face) return;
+
+      if (hit.object === groundPlane) {
+        const localPt = worldGroup.worldToLocal(hit.point.clone());
+        const added = addBlockMesh(
+          {
+            x: Math.round(localPt.x),
+            y: -1.5,
+            z: Math.round(localPt.z),
+            type: selectedTypeRef.current,
+          },
+          true,
+          true
+        );
+        if (added) {
+          haptic(10);
+          soundFX.playCard();
+          persistWorld();
+        }
+      } else {
+        const normalLocal = hit.face.normal.clone();
+        const pos = hit.object.position.clone().add(normalLocal);
+        const added = addBlockMesh(
           {
             x: Math.round(pos.x),
             y: Math.round(pos.y * 2) / 2,
             z: Math.round(pos.z),
             type: selectedTypeRef.current,
           },
+          true,
           true
         );
-        persistWorld();
-        soundFX.playCard();
-        return;
+        if (added) {
+          haptic(10);
+          soundFX.playCard();
+          persistWorld();
+        }
       }
-
-      if (hit.object === groundPlane) {
-        addBlockMesh(
-          {
-            x: Math.round(hit.point.x),
-            y: -1.5,
-            z: Math.round(hit.point.z),
-            type: selectedTypeRef.current,
-          },
-          true
-        );
-      } else {
-        const normal = hit.face.normal.clone();
-        const base = hit.object.position.clone().add(normal);
-        addBlockMesh(
-          {
-            x: Math.round(base.x),
-            y: Math.round(base.y * 2) / 2,
-            z: Math.round(base.z),
-            type: selectedTypeRef.current,
-          },
-          true
-        );
-      }
-      persistWorld();
-      soundFX.playCard();
     };
 
     const breakAtNDC = (ndc: THREE.Vector2) => {
       const hit = getTargetAtNDC(ndc);
       if (!hit || hit.object === groundPlane) return;
       const k = hit.object.userData.blockKey as string;
-      const mesh = blockMeshes.get(k);
-      if (mesh) {
-        scene.remove(mesh);
-        blockMeshes.delete(k);
-        savedBlocks.delete(k);
-        persistWorld();
+      if (removeBlockByKey(k, true)) {
+        haptic(18);
         soundFX.playPenalty();
+        persistWorld();
       }
     };
 
-    const centerNDC = new THREE.Vector2(0, 0);
-    placeActionRef.current = () => placeAtNDC(centerNDC);
-    breakActionRef.current = () => breakAtNDC(centerNDC);
+    const pickBlockAtNDC = (ndc: THREE.Vector2) => {
+      const hit = getTargetAtNDC(ndc);
+      if (!hit || hit.object === groundPlane) return false;
+      const coords = hit.object.userData.coords as SavedBlock | undefined;
+      if (coords) {
+        setSelectedType(coords.type);
+        setToolMode('build');
+        haptic(25);
+        soundFX.playTap();
+        showToast(`Picked ${coords.type}`);
+        return true;
+      }
+      return false;
+    };
 
     undoActionRef.current = () => {
-      const lastKey = undoStack.pop();
-      if (!lastKey) return;
-      const mesh = blockMeshes.get(lastKey);
-      if (mesh) {
-        scene.remove(mesh);
-        blockMeshes.delete(lastKey);
-        savedBlocks.delete(lastKey);
-        persistWorld();
-        soundFX.playTap();
+      const entry = undoStack.pop();
+      if (!entry) return;
+      if (entry.kind === 'add') {
+        removeBlockByKey(keyOf(entry.block.x, entry.block.y, entry.block.z), false);
+      } else {
+        addBlockMesh(entry.block, true, false);
       }
+      redoStack.push(entry);
+      haptic(10);
+      soundFX.playTap();
+      persistWorld();
+    };
+
+    redoActionRef.current = () => {
+      const entry = redoStack.pop();
+      if (!entry) return;
+      if (entry.kind === 'add') {
+        addBlockMesh(entry.block, true, false);
+      } else {
+        removeBlockByKey(keyOf(entry.block.x, entry.block.y, entry.block.z), false);
+      }
+      undoStack.push(entry);
+      haptic(10);
+      soundFX.playTap();
+      persistWorld();
     };
 
     spawnHouseRef.current = () => {
-      // Build a cute 3x3 Minecraft cabin right in front of the player
       const baseZ = -5;
       for (let x = -1; x <= 1; x++) {
         for (let z = baseZ - 1; z <= baseZ + 1; z++) {
-          addBlockMesh({ x, y: -1.5, z, type: 'stone' }, true);
+          addBlockMesh({ x, y: -1.5, z, type: 'stone' }, true, true);
           if (x === -1 || x === 1 || z === baseZ - 1 || (z === baseZ + 1 && x !== 0)) {
-            addBlockMesh({ x, y: -0.5, z, type: 'wood' }, true);
-            addBlockMesh({ x, y: 0.5, z, type: x === 0 ? 'glass' : 'wood' }, true);
+            addBlockMesh({ x, y: -0.5, z, type: 'wood' }, true, true);
+            addBlockMesh({ x, y: 0.5, z, type: x === 0 ? 'glass' : 'wood' }, true, true);
           }
-          addBlockMesh({ x, y: 1.5, z, type: 'brick' }, true);
+          addBlockMesh({ x, y: 1.5, z, type: 'brick' }, true, true);
         }
       }
-      addBlockMesh({ x: 0, y: 2.5, z: baseZ, type: 'glow' }, true);
-      persistWorld();
+      addBlockMesh({ x: 0, y: 2.5, z: baseZ, type: 'glow' }, true, true);
+      haptic(20);
       soundFX.playUno();
+      persistWorld();
+      showToast('Cabin built!');
     };
 
     clearActionRef.current = () => {
-      blockMeshes.forEach((m) => scene.remove(m));
+      blockMeshes.forEach((m) => worldGroup.remove(m));
       blockMeshes.clear();
       savedBlocks.clear();
       undoStack.length = 0;
-      persistWorld();
+      redoStack.length = 0;
+      haptic(18);
       soundFX.playTap();
+      persistWorld();
+      showToast('World cleared');
     };
 
+    // Anchor world directly in front of current camera direction
+    anchorHereRef.current = () => {
+      const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+      const angleY = Math.atan2(-forward.x, -forward.z);
+      worldGroup.rotation.y = angleY;
+      haptic(15);
+      soundFX.playTap();
+      showToast('Anchored to surface');
+    };
+
+    // DeviceOrientation Gyroscope
     let yaw = 0;
     let pitch = 0;
     let baseAlpha: number | null = null;
@@ -419,56 +597,122 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
       yaw = 0;
       pitch = 0;
       camera.quaternion.set(0, 0, 0, 1);
+      worldGroup.scale.set(1, 1, 1);
+      worldGroup.rotation.set(0, 0, 0);
       soundFX.playTap();
+      showToast('View recentered');
     };
 
     window.addEventListener('deviceorientation', onDeviceOrientation);
 
-    let dragging = false;
-    let movedDistance = 0;
-    let lastX = 0;
-    let lastY = 0;
+    // Touch / Pointer Interactions: Tap, Long-Press Pick, Drag Paint, Pinch-to-Scale & Rotate
     const dom = renderer.domElement;
+    const activePointers = new Map<number, { x: number; y: number }>();
+    let longPressTimer: number | null = null;
+    let longPressTriggered = false;
+    let movedDistance = 0;
+    let lastPaintTime = 0;
+    let initialPinchDist = 0;
+    let initialScale = 1;
+    let initialPinchAngle = 0;
+    let initialRotY = 0;
+
+    const getNDCFromClient = (clientX: number, clientY: number) => {
+      const rect = dom.getBoundingClientRect();
+      return new THREE.Vector2(
+        ((clientX - rect.left) / rect.width) * 2 - 1,
+        -((clientY - rect.top) / rect.height) * 2 + 1
+      );
+    };
 
     const onPointerDown = (e: PointerEvent) => {
-      dragging = true;
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       movedDistance = 0;
-      lastX = e.clientX;
-      lastY = e.clientY;
+      longPressTriggered = false;
+
+      if (activePointers.size === 2) {
+        if (longPressTimer) clearTimeout(longPressTimer);
+        const pts = Array.from(activePointers.values());
+        initialPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        initialPinchAngle = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);
+        initialScale = worldGroup.scale.x;
+        initialRotY = worldGroup.rotation.y;
+        return;
+      }
+
+      if (activePointers.size === 1) {
+        const startNDC = getNDCFromClient(e.clientX, e.clientY);
+        longPressTimer = window.setTimeout(() => {
+          if (movedDistance < 12) {
+            longPressTriggered = pickBlockAtNDC(startNDC);
+          }
+        }, 420);
+      }
     };
+
     const onPointerMove = (e: PointerEvent) => {
-      if (!dragging) return;
-      const dx = e.clientX - lastX;
-      const dy = e.clientY - lastY;
+      const prev = activePointers.get(e.pointerId);
+      if (!prev) return;
+      const dx = e.clientX - prev.x;
+      const dy = e.clientY - prev.y;
       movedDistance += Math.abs(dx) + Math.abs(dy);
-      lastX = e.clientX;
-      lastY = e.clientY;
-      if (motionEnabledRef.current) return;
-      yaw += dx * 0.005;
-      pitch = Math.max(-1.2, Math.min(1.2, pitch + dy * 0.005));
-      euler.set(pitch, yaw, 0, 'YXZ');
-      camera.quaternion.setFromEuler(euler);
-    };
-    const onPointerUp = (e: PointerEvent) => {
-      if (dragging && movedDistance < 10) {
-        // Direct tap on screen places or breaks block right under finger!
-        const rect = dom.getBoundingClientRect();
-        const ndc = new THREE.Vector2(
-          ((e.clientX - rect.left) / rect.width) * 2 - 1,
-          -((e.clientY - rect.top) / rect.height) * 2 + 1
-        );
-        if (toolModeRef.current === 'break') {
-          breakAtNDC(ndc);
-        } else {
-          placeAtNDC(ndc);
+      activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      if (movedDistance > 12 && longPressTimer) {
+        clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
+
+      // Two-finger Pinch-to-Scale & Twist-to-Rotate
+      if (activePointers.size === 2) {
+        const pts = Array.from(activePointers.values());
+        const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+        const angle = Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x);
+        if (initialPinchDist > 10) {
+          const nextScale = Math.max(0.35, Math.min(2.5, initialScale * (dist / initialPinchDist)));
+          worldGroup.scale.setScalar(nextScale);
+          worldGroup.rotation.y = initialRotY + (angle - initialPinchAngle);
+        }
+        return;
+      }
+
+      if (activePointers.size === 1) {
+        if (!motionEnabledRef.current) {
+          // Camera pan fallback when gyroscope isn't active
+          yaw += dx * 0.005;
+          pitch = Math.max(-1.2, Math.min(1.2, pitch + dy * 0.005));
+          euler.set(pitch, yaw, 0, 'YXZ');
+          camera.quaternion.setFromEuler(euler);
+        } else if (movedDistance > 18) {
+          // Drag placement when AR motion tracking is active
+          const now = performance.now();
+          if (now - lastPaintTime > 120) {
+            lastPaintTime = now;
+            const ndc = getNDCFromClient(e.clientX, e.clientY);
+            if (toolModeRef.current === 'break') breakAtNDC(ndc);
+            else placeAtNDC(ndc);
+          }
         }
       }
-      dragging = false;
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (longPressTimer) {
+        clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
+      if (activePointers.size === 1 && movedDistance < 12 && !longPressTriggered) {
+        const ndc = getNDCFromClient(e.clientX, e.clientY);
+        if (toolModeRef.current === 'break') breakAtNDC(ndc);
+        else placeAtNDC(ndc);
+      }
+      activePointers.delete(e.pointerId);
     };
 
     dom.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
 
     const onResize = () => {
       if (!container) return;
@@ -478,22 +722,43 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
     };
     window.addEventListener('resize', onResize);
 
+    const centerNDC = new THREE.Vector2(0, 0);
     let rafId = 0;
+
     const animate = () => {
       rafId = requestAnimationFrame(animate);
+
+      // Smooth spring-in animations
+      animatingIn.forEach((mesh) => {
+        mesh.scale.lerp(new THREE.Vector3(1, 1, 1), 0.28);
+        if (mesh.scale.x > 0.98) {
+          mesh.scale.set(1, 1, 1);
+          animatingIn.delete(mesh);
+        }
+      });
+
+      // Smooth break/shrink-out animations
+      animatingOut.forEach((mesh) => {
+        mesh.scale.multiplyScalar(0.75);
+        if (mesh.scale.x < 0.08) {
+          worldGroup.remove(mesh);
+          animatingOut.delete(mesh);
+        }
+      });
+
       const hit = getTargetAtNDC(centerNDC);
       if (hit && hit.face) {
         ghostMesh.visible = true;
         if (toolModeRef.current === 'break' && hit.object !== groundPlane) {
           ghostMesh.position.copy(hit.object.position);
           (ghostMesh.material as THREE.MeshBasicMaterial).color.setHex(0xf43f5e);
+          (ghostWire.material as THREE.LineBasicMaterial).color.setHex(0xfda4af);
         } else if (hit.object === groundPlane) {
-          ghostMesh.position.set(
-            Math.round(hit.point.x),
-            -1.5,
-            Math.round(hit.point.z)
-          );
-          (ghostMesh.material as THREE.MeshBasicMaterial).color.setHex(0xfef08a);
+          const localPt = worldGroup.worldToLocal(hit.point.clone());
+          ghostMesh.position.set(Math.round(localPt.x), -1.5, Math.round(localPt.z));
+          surfaceRing.position.set(Math.round(localPt.x), -1.99, Math.round(localPt.z));
+          (ghostMesh.material as THREE.MeshBasicMaterial).color.setHex(0xffffff);
+          (ghostWire.material as THREE.LineBasicMaterial).color.setHex(0xfef08a);
         } else {
           const next = hit.object.position.clone().add(hit.face.normal);
           ghostMesh.position.set(
@@ -501,7 +766,8 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
             Math.round(next.y * 2) / 2,
             Math.round(next.z)
           );
-          (ghostMesh.material as THREE.MeshBasicMaterial).color.setHex(0xfef08a);
+          (ghostMesh.material as THREE.MeshBasicMaterial).color.setHex(0xffffff);
+          (ghostWire.material as THREE.LineBasicMaterial).color.setHex(0xfef08a);
         }
       } else {
         ghostMesh.visible = false;
@@ -517,6 +783,7 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
       dom.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
       window.removeEventListener('resize', onResize);
       renderer.dispose();
       if (dom.parentNode === container) {
@@ -536,6 +803,7 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
           setMotionEnabled(true);
           setNeedsMotionPermission(false);
           soundFX.playUno();
+          showToast('AR Motion enabled');
         }
       } catch {
         // ignore
@@ -543,12 +811,15 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
     }
   };
 
+  const activeBlock = BLOCK_PALETTE.find((b) => b.id === selectedType)!;
+
   return (
     <div
       className={`h-dvh w-screen overflow-hidden relative select-none ${
-        cameraActive ? 'bg-black' : 'bg-gradient-to-b from-sky-400 via-sky-200 to-emerald-700'
+        cameraActive ? 'bg-black' : 'bg-gradient-to-b from-sky-400 via-sky-200 to-emerald-800'
       }`}
     >
+      {/* Live Rear Camera Feed */}
       <video
         ref={videoRef}
         autoPlay
@@ -557,120 +828,124 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
         className="absolute inset-0 w-full h-full object-cover"
       />
 
-      <div ref={mountRef} className="absolute inset-0 w-full h-full z-10" />
+      {/* Transparent 3D Spatial Canvas */}
+      <div ref={mountRef} className="absolute inset-0 w-full h-full z-10 touch-none" />
 
-      {/* Center Crosshair */}
+      {/* Subtle Minimal Spatial Reticle */}
       <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center">
-        <div className="relative w-7 h-7 flex items-center justify-center">
-          <span className="w-5 h-0.5 bg-white/90 shadow rounded-full" />
-          <span className="absolute h-5 w-0.5 bg-white/90 shadow rounded-full" />
-        </div>
+        <div className="w-4 h-4 rounded-full border border-white/60 shadow-[0_0_8px_rgba(255,255,255,0.45)]" />
       </div>
 
-      {/* Top HUD */}
-      <header className="absolute top-0 inset-x-0 z-30 flex items-center justify-between gap-2 p-3">
-        <button
-          type="button"
-          onClick={onExit}
-          className="btn-3d flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/55 backdrop-blur-md text-white text-xs font-bold border border-white/15 cursor-pointer"
-        >
-          <LogOut className="w-3.5 h-3.5" />
-          <span>Menu</span>
-        </button>
-
-        <div className="flex items-center gap-1.5">
-          {needsMotionPermission && !motionEnabled && (
-            <button
-              type="button"
-              onClick={requestMotionPermission}
-              className="btn-3d flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-400 text-slate-950 text-xs font-black shadow-lg animate-pulse cursor-pointer"
-            >
-              <Compass className="w-3.5 h-3.5" />
-              <span>Enable AR Motion</span>
-            </button>
-          )}
-
-          <div className="px-3 py-1.5 rounded-full bg-black/55 backdrop-blur-md text-white text-xs font-black border border-white/15">
-            🧱 {blockCount}
-          </div>
+      {/* Subtle Floating Toast */}
+      {toast && (
+        <div className="pointer-events-none absolute top-16 left-1/2 -translate-x-1/2 z-40 px-4 py-1.5 rounded-full bg-black/55 backdrop-blur-2xl border border-white/20 text-white text-xs font-semibold shadow-xl">
+          {toast}
         </div>
+      )}
 
-        <div className="flex items-center gap-1.5">
+      {/* visionOS Floating Top Glass Toolbar */}
+      <header className="absolute top-3 inset-x-0 z-30 flex flex-col items-center gap-2 px-3 pointer-events-none">
+        <div className="pointer-events-auto flex items-center gap-1 px-2 py-1.5 rounded-full bg-black/45 backdrop-blur-2xl border border-white/20 shadow-[0_8px_32px_rgba(0,0,0,0.45)] text-white">
           <button
             type="button"
-            onClick={() => spawnHouseRef.current()}
-            title="Build Mini Cabin"
-            className="btn-3d p-2 rounded-full bg-amber-400/90 text-slate-950 border border-white/20 cursor-pointer"
+            onClick={onExit}
+            title="Menu"
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-full hover:bg-white/15 text-xs font-semibold transition-colors cursor-pointer"
           >
-            <Sparkles className="w-4 h-4" />
+            <LogOut className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Menu</span>
           </button>
+
+          <div className="w-px h-4 bg-white/15" />
+
           <button
             type="button"
+            onClick={() => setInventoryOpen(true)}
+            title="Inventory & Tools"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full hover:bg-white/15 text-xs font-semibold transition-colors cursor-pointer"
+          >
+            <Grid3X3 className="w-3.5 h-3.5 text-amber-300" />
+            <span>{blockCount}</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!canUndo}
             onClick={() => undoActionRef.current()}
             title="Undo"
-            className="btn-3d p-2 rounded-full bg-black/55 backdrop-blur-md text-white border border-white/15 cursor-pointer"
+            className="p-1.5 rounded-full hover:bg-white/15 disabled:opacity-30 transition-colors cursor-pointer"
           >
-            <Undo2 className="w-4 h-4" />
+            <Undo2 className="w-3.5 h-3.5" />
           </button>
+
           <button
             type="button"
-            onClick={() => resetViewRef.current()}
-            title="Recenter View"
-            className="btn-3d p-2 rounded-full bg-black/55 backdrop-blur-md text-white border border-white/15 cursor-pointer"
+            disabled={!canRedo}
+            onClick={() => redoActionRef.current()}
+            title="Redo"
+            className="p-1.5 rounded-full hover:bg-white/15 disabled:opacity-30 transition-colors cursor-pointer"
           >
-            <RotateCcw className="w-4 h-4" />
+            <Redo2 className="w-3.5 h-3.5" />
           </button>
+
           <button
             type="button"
             onClick={() => clearActionRef.current()}
-            title="Clear World"
-            className="btn-3d p-2 rounded-full bg-rose-600/85 backdrop-blur-md text-white border border-white/15 cursor-pointer"
+            title="Delete All"
+            className="p-1.5 rounded-full hover:bg-rose-500/30 text-rose-300 transition-colors cursor-pointer"
           >
-            <Trash2 className="w-4 h-4" />
+            <Trash2 className="w-3.5 h-3.5" />
           </button>
         </div>
+
+        {needsMotionPermission && !motionEnabled && (
+          <button
+            type="button"
+            onClick={requestMotionPermission}
+            className="pointer-events-auto flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/20 backdrop-blur-2xl border border-white/30 text-white text-xs font-semibold shadow-lg animate-pulse cursor-pointer"
+          >
+            <Compass className="w-3.5 h-3.5 text-amber-300" />
+            <span>Enable Spatial Motion</span>
+          </button>
+        )}
       </header>
 
-      {/* Bottom Controls + Hotbar */}
-      <footer className="absolute bottom-0 inset-x-0 z-30 px-3 pb-4 pt-6 bg-gradient-to-t from-black/80 via-black/45 to-transparent">
-        <div className="max-w-lg mx-auto space-y-2.5">
-          <div className="flex items-center justify-center gap-3">
-            <button
-              type="button"
-              onClick={() => {
-                setToolMode('build');
-                placeActionRef.current();
-              }}
-              className={`btn-3d flex-1 max-w-[170px] flex items-center justify-center gap-2 py-3 rounded-2xl font-black text-sm shadow-xl border-b-4 cursor-pointer ${
-                toolMode === 'build'
-                  ? 'bg-emerald-500 border-emerald-700 text-white'
-                  : 'bg-white/15 border-white/10 text-white'
-              }`}
-            >
-              <Hammer className="w-4 h-4" />
-              <span>Place Block</span>
-            </button>
+      {/* visionOS Floating Bottom Material Dock */}
+      <footer className="absolute bottom-3 inset-x-0 z-30 flex flex-col items-center px-3 pointer-events-none">
+        <div className="pointer-events-auto max-w-full flex items-center gap-2 px-2.5 py-2 rounded-[26px] bg-black/45 backdrop-blur-2xl border border-white/20 shadow-[0_12px_40px_rgba(0,0,0,0.5)]">
+          {/* Compact Build / Break Pill */}
+          <button
+            type="button"
+            onClick={() => {
+              soundFX.playTap();
+              setToolMode((m) => (m === 'build' ? 'break' : 'build'));
+            }}
+            title={toolMode === 'build' ? 'Switch to Break' : 'Switch to Build'}
+            className={`shrink-0 flex items-center gap-1.5 px-3 py-2 rounded-2xl text-xs font-bold transition-all cursor-pointer ${
+              toolMode === 'break'
+                ? 'bg-rose-500/80 text-white ring-1 ring-rose-300'
+                : 'bg-white/15 text-white hover:bg-white/20'
+            }`}
+          >
+            {toolMode === 'break' ? (
+              <>
+                <Pickaxe className="w-4 h-4" />
+                <span className="hidden sm:inline">Break</span>
+              </>
+            ) : (
+              <>
+                <Hammer className="w-4 h-4 text-emerald-300" />
+                <span className="hidden sm:inline">Build</span>
+              </>
+            )}
+          </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setToolMode('break');
-                breakActionRef.current();
-              }}
-              className={`btn-3d flex-1 max-w-[150px] flex items-center justify-center gap-2 py-3 rounded-2xl font-black text-sm shadow-xl border-b-4 cursor-pointer ${
-                toolMode === 'break'
-                  ? 'bg-rose-500 border-rose-700 text-white'
-                  : 'bg-white/15 border-white/10 text-white'
-              }`}
-            >
-              <Pickaxe className="w-4 h-4" />
-              <span>Break</span>
-            </button>
-          </div>
+          <div className="w-px h-7 bg-white/15 shrink-0" />
 
-          <div className="flex items-center justify-center gap-1.5 overflow-x-auto py-1">
+          {/* Horizontally Scrollable 3D Material Selector */}
+          <div className="hand-scroll flex items-center gap-1.5 overflow-x-auto max-w-[68vw] sm:max-w-md px-0.5 py-0.5">
             {BLOCK_PALETTE.map((b) => {
-              const active = selectedType === b.id;
+              const active = selectedType === b.id && toolMode === 'build';
               return (
                 <button
                   key={b.id}
@@ -680,25 +955,126 @@ export const VoxelCameraView: React.FC<{ onExit: () => void }> = ({ onExit }) =>
                     setSelectedType(b.id);
                     setToolMode('build');
                   }}
-                  className={`flex flex-col items-center p-1.5 rounded-xl transition-all cursor-pointer shrink-0 ${
+                  title={b.label}
+                  className={`shrink-0 p-1.5 rounded-2xl transition-all cursor-pointer ${
                     active
-                      ? 'bg-white/25 ring-2 ring-amber-300 scale-110'
-                      : 'bg-black/45 opacity-80 hover:opacity-100'
+                      ? 'bg-white/25 ring-2 ring-white/80 shadow-[0_0_16px_rgba(255,255,255,0.35)] scale-105'
+                      : 'hover:bg-white/10 opacity-80 hover:opacity-100'
                   }`}
                 >
-                  <div
-                    className="w-7 h-7 rounded-md border-2 border-black/30 shadow-inner"
-                    style={{ backgroundColor: b.color }}
+                  <MiniVoxelPreview
+                    top={b.top}
+                    left={b.left}
+                    right={b.right}
+                    transparent={b.transparent}
                   />
-                  <span className="text-[9px] font-bold text-white mt-0.5">
-                    {b.label}
-                  </span>
                 </button>
               );
             })}
           </div>
         </div>
       </footer>
+
+      {/* visionOS Glass Inventory & Spatial Controls Sheet */}
+      {inventoryOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setInventoryOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-[32px] bg-slate-900/80 backdrop-blur-2xl border border-white/20 p-5 text-white shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <MiniVoxelPreview
+                  top={activeBlock.top}
+                  left={activeBlock.left}
+                  right={activeBlock.right}
+                  transparent={activeBlock.transparent}
+                />
+                <div>
+                  <h3 className="font-bold text-base leading-tight">Spatial Inventory</h3>
+                  <p className="text-[11px] text-white/60">
+                    Tap to place • Long-press block to pick • Pinch to scale
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInventoryOpen(false)}
+                className="p-2 rounded-full bg-white/10 hover:bg-white/20 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-4 gap-2">
+              {BLOCK_PALETTE.map((b) => (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => {
+                    soundFX.playTap();
+                    setSelectedType(b.id);
+                    setToolMode('build');
+                    setInventoryOpen(false);
+                  }}
+                  className={`flex flex-col items-center p-2.5 rounded-2xl border transition-all cursor-pointer ${
+                    selectedType === b.id
+                      ? 'bg-white/20 border-white/60'
+                      : 'bg-white/5 border-white/10 hover:bg-white/10'
+                  }`}
+                >
+                  <MiniVoxelPreview
+                    top={b.top}
+                    left={b.left}
+                    right={b.right}
+                    transparent={b.transparent}
+                  />
+                  <span className="text-[10px] font-semibold mt-1">{b.label}</span>
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 pt-2 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() => {
+                  anchorHereRef.current();
+                  setInventoryOpen(false);
+                }}
+                className="flex flex-col items-center gap-1 py-2.5 rounded-2xl bg-white/10 hover:bg-white/20 text-xs font-semibold cursor-pointer"
+              >
+                <Anchor className="w-4 h-4 text-sky-300" />
+                <span>Anchor</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  spawnHouseRef.current();
+                  setInventoryOpen(false);
+                }}
+                className="flex flex-col items-center gap-1 py-2.5 rounded-2xl bg-white/10 hover:bg-white/20 text-xs font-semibold cursor-pointer"
+              >
+                <Sparkles className="w-4 h-4 text-amber-300" />
+                <span>Cabin</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  resetViewRef.current();
+                  setInventoryOpen(false);
+                }}
+                className="flex flex-col items-center gap-1 py-2.5 rounded-2xl bg-white/10 hover:bg-white/20 text-xs font-semibold cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4 text-emerald-300" />
+                <span>Recenter</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -44,6 +44,7 @@ import { FamilyPhoneClient } from './components/FamilyPhoneClient';
 import { UnoCard } from './components/UnoCard';
 import { DominoSoloView } from './components/DominoSoloView';
 import { DominoTileView } from './components/DominoTile';
+import { VoxelCameraView } from './components/VoxelCameraView';
 import { createDominoGame } from './domino/rules';
 import { DEFAULT_DOMINO_RULES, DominoMode, DominoRules, DominoState } from './domino/types';
 
@@ -56,6 +57,7 @@ type Screen =
   | 'solo_game'
   | 'domino_setup'
   | 'domino_game'
+  | 'craft_ar'
   | 'custom_game'
   | 'history'
   | 'settings';
@@ -203,6 +205,10 @@ export function App() {
     saveActiveGame(game);
     setScreen('solo_game');
   };
+
+  if (screen === 'craft_ar') {
+    return <VoxelCameraView onExit={() => setScreen('menu')} />;
+  }
 
   if (screen === 'domino_game' && activeDominoGame) {
     return (
@@ -422,16 +428,37 @@ export function App() {
             >
               <div>
                 <div className="inline-flex items-center gap-2 px-2.5 py-0.5 rounded-full bg-white/20 text-[11px] font-black uppercase tracking-wider mb-1.5">
-                  🇩🇿 New Game
+                  🇩🇿 Dominoes
                 </div>
                 <div className="text-xl sm:text-2xl font-black">Domino Algérien</div>
                 <p className="text-xs text-white/90 mt-0.5">
-                  2v2 Teams, 1v1, or 3-Player • Double-Six [6|6] & Fermé scoring!
+                  2v2 Teams, 1v1, or 3-Player • Double-Six [6|6] &amp; Fermé scoring!
                 </p>
               </div>
               <div className="shrink-0 rotate-6">
                 <DominoTileView a={6} b={6} compact />
               </div>
+            </button>
+
+            {/* Third Game: Craft AR (Camera Minecraft Builder) */}
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.playTap();
+                setScreen('craft_ar');
+              }}
+              className="btn-3d w-full flex items-center justify-between gap-4 p-5 rounded-3xl bg-gradient-to-r from-amber-500 via-orange-500 to-amber-600 border-b-4 border-amber-800 text-white text-left shadow-xl hover:brightness-105 cursor-pointer"
+            >
+              <div>
+                <div className="inline-flex items-center gap-2 px-2.5 py-0.5 rounded-full bg-white/20 text-[11px] font-black uppercase tracking-wider mb-1.5">
+                  📷 AR Camera
+                </div>
+                <div className="text-xl sm:text-2xl font-black">Craft AR Builder</div>
+                <p className="text-xs text-white/90 mt-0.5">
+                  Build 3D blocks through your camera—stays anchored &amp; saved even when you move away!
+                </p>
+              </div>
+              <div className="shrink-0 text-4xl">🧱</div>
             </button>
 
             {/* Secondary Menu Actions */}

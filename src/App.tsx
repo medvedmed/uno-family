@@ -77,6 +77,7 @@ export function App() {
   const [dominoRules, setDominoRules] = useState<DominoRules>(DEFAULT_DOMINO_RULES);
   const [activeDominoGame, setActiveDominoGame] = useState<DominoState | null>(null);
   const [joinCodeFromUrl, setJoinCodeFromUrl] = useState('');
+  const [p2pOfferFromUrl, setP2pOfferFromUrl] = useState('');
   const [isOffline, setIsOffline] = useState(
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
@@ -93,11 +94,15 @@ export function App() {
       }
     });
 
-    // Check if opened via QR code (?join=1234)
+    // Check if opened via QR code (?join=1234 or ?p2p=...)
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const joinCode = params.get('join');
-      if (joinCode) {
+      const p2pOffer = params.get('p2p');
+      if (p2pOffer) {
+        setP2pOfferFromUrl(p2pOffer);
+        setScreen('family_join');
+      } else if (joinCode) {
         setJoinCodeFromUrl(joinCode.toUpperCase());
         setScreen('family_join');
       }
@@ -254,12 +259,14 @@ export function App() {
     return (
       <FamilyPhoneClient
         initialRoomCode={joinCodeFromUrl}
+        initialP2POffer={p2pOfferFromUrl}
         playerId={settings.playerId}
         defaultName={settings.playerName}
         defaultAvatar={settings.playerAvatar}
         isDark={isDark}
         onExit={() => {
           setJoinCodeFromUrl('');
+          setP2pOfferFromUrl('');
           setScreen('menu');
         }}
       />

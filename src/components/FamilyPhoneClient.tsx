@@ -11,6 +11,7 @@ import { PhoneHandView } from './PhoneHandView';
 
 interface FamilyPhoneClientProps {
   initialRoomCode?: string;
+  initialP2POffer?: string;
   playerId: string;
   defaultName: string;
   defaultAvatar: string;
@@ -20,6 +21,7 @@ interface FamilyPhoneClientProps {
 
 export const FamilyPhoneClient: React.FC<FamilyPhoneClientProps> = ({
   initialRoomCode = '',
+  initialP2POffer = '',
   playerId,
   defaultName,
   defaultAvatar,
@@ -27,7 +29,7 @@ export const FamilyPhoneClient: React.FC<FamilyPhoneClientProps> = ({
   onExit,
 }) => {
   const [joinMode, setJoinMode] = useState<'p2p' | 'lan'>(
-    initialRoomCode ? 'lan' : 'p2p'
+    initialRoomCode && !initialP2POffer ? 'lan' : 'p2p'
   );
   const [roomCode, setRoomCode] = useState(initialRoomCode);
   const [name, setName] = useState(defaultName);
@@ -42,7 +44,7 @@ export const FamilyPhoneClient: React.FC<FamilyPhoneClientProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Serverless P2P state
-  const [offerInput, setOfferInput] = useState('');
+  const [offerInput, setOfferInput] = useState(initialP2POffer);
   const [p2pSession, setP2pSession] = useState<ClientPeerSession | null>(null);
   const [p2pConnected, setP2pConnected] = useState(false);
   const [copiedAnswer, setCopiedAnswer] = useState(false);

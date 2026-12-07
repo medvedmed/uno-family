@@ -51,7 +51,7 @@ export const FamilyTableHost: React.FC<FamilyTableHostProps> = ({
   const [transportStatus, setTransportStatus] = useState<TransportStatus>('connecting');
   const [joinUrl, setJoinUrl] = useState<string>(() => {
     if (typeof window === 'undefined') return '';
-    return `${window.location.origin}/?join=${roomCode}`;
+    return `${window.location.origin}${window.location.pathname}?join=${roomCode}`;
   });
   const [copied, setCopied] = useState(false);
 
@@ -484,7 +484,10 @@ export const FamilyTableHost: React.FC<FamilyTableHostProps> = ({
                 ) : (
                   <div className="w-full space-y-3">
                     <div className="bg-white p-3 rounded-2xl inline-block shadow-lg">
-                      <QRCodeSVG value={pendingPeer.offerCode} size={155} />
+                      <QRCodeSVG
+                        value={`${window.location.origin}${window.location.pathname}?p2p=${encodeURIComponent(pendingPeer.offerCode)}`}
+                        size={165}
+                      />
                     </div>
 
                     <button
